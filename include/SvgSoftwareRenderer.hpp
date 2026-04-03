@@ -26,7 +26,21 @@ namespace tjsvg {
         // 解析与加载 SVG 文件
         bool loadFromFile(const std::string& filepath);
 
-        // 执行光栅化：将形状绘制到内存缓冲区中
+        /**
+         * 更新视图变换参数
+         * @param zoom    缩放比例 (1.0 为原始大小)
+         * @param rotate  旋转弧度
+         * @param tx      水平平移像素
+         * @param ty      垂直平移像素
+         */
+        void updateTransform(float zoom, float rotate, float tx, float ty) {
+            m_zoom = zoom;
+            m_rotate = rotate;
+            m_tx = tx;
+            m_ty = ty;
+        }
+
+        // 执行光栅化：将形状根据当前变换矩阵绘制到内存缓冲区中
         void render(int width, int height);
 
         // 获取渲染后的像素数据 (BGRA 格式，直接对接 Windows GDI)
@@ -38,19 +52,19 @@ namespace tjsvg {
         struct Shape {
             ShapeType type;
             
-            // 几何属性
-            float x, y, w, h;       // 包含描边的完整遍历包围盒 (AABB)
-            float rectX, rectY, rectW, rectH; // 原始矩形参数
-            float cx, cy, r;        // 圆形专用参数
+            // 几何属性 (Screen Space - 变换后的包围盒)
+            float x, y, w, h;   
+            
+            // 原始几何参数 (Model Space)
+            float rectX, rectY, rectW, rectH; 
+            float cx, cy, r;        
             
             /**
-             * 路径顶点集合
-             * 对于贝塞尔曲线，这里存储离散化后的线性段端点
+             * 路径顶点集合 (Model Space)
+             * 存储原始 SVG 坐标，在 render 时再实时转换
              */
             std::vector<Point> pathPoints; 
             
-            // 路径状态
-            // 用于区分路径是否由 'Z' 或 'z' 指令闭合
             bool isClosed = false; 
 
             // 样式属性
@@ -61,51 +75,42 @@ namespace tjsvg {
             bool hasStroke = false;
         };
 
+        // --- 核心成员变量 ---
         std::vector<Shape> m_shapes;
         std::vector<uint8_t> m_frameBuffer;
         int m_width = 0;
         int m_height = 0;
 
+        // --- 变换矩阵参数 ---
+        float m_zoom = 1.0f;
+        float m_rotate = 0.0f;
+        float m_tx = 0.0f;
+        float m_ty = 0.0f;
+
         // --- 内部处理逻辑 ---
         void processNode(std::shared_ptr<SvgElement> node);
         
-        // 解析颜色，若为 "none" 则返回透明并将 outHasColor 设为 false
+        // 将原始点 P 转换到屏幕坐标系
+        Point transformPoint(Point p) const;
+
         ColorRGBA parseColor(std::string colorStr, bool* outHasColor = nullptr);
 
         // --- 核心光栅化函数 ---
         void clear(ColorRGBA color);
         
-        // 绘制矩形（包含填充与描边）
+        // 渲染函数现在需要内部处理 transformPoint
         void drawRect(const Shape& rect);
-        
-        // 绘制圆形（包含填充与描边）
         void drawCircle(const Shape& circle);
-        
-        // 绘制路径（扫描线填充 + 线段距离描边）
         void drawPath(const Shape& path);
         
-        // 设置像素点 (内部自动处理 BGRA 转换)
         void setPixel(int x, int y, ColorRGBA color);
 
         // --- 几何与曲线辅助函数 ---
-        
-        /**
-         * 计算点 P 到线段 AB 的最短距离
-         * 用于计算路径和矩形的描边区域
-         */
         float pointToLineDist(Point p, Point a, Point b);
 
-        /**
-         * 二阶贝塞尔曲线采样 (Quadratic Bezier)
-         * 将曲线分解为若干直线段存入 outPoints
-         */
         void sampleQuadraticBezier(Point p0, Point p1, Point p2, 
                                    std::vector<Point>& outPoints, int segments = 20);
 
-        /**
-         * 三阶贝塞尔曲线采样 (Cubic Bezier)
-         * 将曲线分解为若干直线段存入 outPoints
-         */
         void sampleCubicBezier(Point p0, Point p1, Point p2, Point p3, 
                                std::vector<Point>& outPoints, int segments = 25);
     };
