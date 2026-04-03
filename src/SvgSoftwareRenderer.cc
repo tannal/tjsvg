@@ -308,6 +308,33 @@ void SvgSoftwareRenderer::drawPath(const Shape& path) {
     }
 }
 
+SvgSoftwareRenderer::Bounds SvgSoftwareRenderer::getContentBounds() const {
+    if (m_shapes.empty()) return {0, 0, 0, 0};
+
+    float minX = 1e10f, minY = 1e10f, maxX = -1e10f, maxY = -1e10f;
+    for (const auto& s : m_shapes) {
+        float left, top, right, bottom;
+        if (s.type == ShapeType::Rect) {
+            left = s.rectX; top = s.rectY;
+            right = s.rectX + s.rectW; bottom = s.rectY + s.rectH;
+        } else if (s.type == ShapeType::Circle) {
+            left = s.cx - s.r; top = s.cy - s.r;
+            right = s.cx + s.r; bottom = s.cy + s.r;
+        } else { // Path
+            if (s.pathPoints.empty()) continue;
+            left = s.pathPoints[0].x; right = left;
+            top = s.pathPoints[0].y; bottom = top;
+            for (const auto& p : s.pathPoints) {
+                left = std::min(left, p.x); right = std::max(right, p.x);
+                top = std::min(top, p.y); bottom = std::max(bottom, p.y);
+            }
+        }
+        minX = std::min(minX, left); maxX = std::max(maxX, right);
+        minY = std::min(minY, top); maxY = std::max(maxY, bottom);
+    }
+    return {minX, minY, maxX, maxY};
+}
+
 ColorRGBA SvgSoftwareRenderer::parseColor(std::string s, bool* outHasColor) {
     if (outHasColor) *outHasColor = true;
     std::transform(s.begin(), s.end(), s.begin(), ::tolower);

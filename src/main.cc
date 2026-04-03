@@ -1,21 +1,24 @@
+
+#define NOMINMAX
 #include "SvgRenderer.hpp"
 #include "SvgSoftwareRenderer.hpp"
-#include <windows.h>
-#include <windowsx.h> // 必须包含，用于 GET_X_LPARAM 和 GET_Y_LPARAM
 #include <iostream>
 #include <string>
+#include <windows.h>
+#include <windowsx.h> // 必须包含，用于 GET_X_LPARAM 和 GET_Y_LPARAM
+
 
 using namespace tjsvg;
 
 // 全局渲染器指针
-SvgRenderer* g_renderer = nullptr;
-SvgSoftwareRenderer* g_soft_render = nullptr;
+SvgRenderer *g_renderer = nullptr;
+SvgSoftwareRenderer *g_soft_render = nullptr;
 bool g_use_software_rendering = true;
 
 // --- 交互状态变量 ---
-float g_zoom = 1.0f;          // 缩放比例
-float g_offsetX = 0.0f;       // X 轴偏移量
-float g_offsetY = 0.0f;       // Y 轴偏移量
+float g_zoom = 1.0f;    // 缩放比例
+float g_offsetX = 0.0f; // X 轴偏移量
+float g_offsetY = 0.0f; // Y 轴偏移量
 
 // 鼠标交互辅助
 bool g_isDragging = false;
@@ -24,7 +27,7 @@ POINT g_lastMousePos;
 // 更新窗口标题，显示当前状态
 void UpdateTitle(HWND hwnd) {
     wchar_t buf[256];
-    swprintf(buf, 256, L"TJSVG - %s | Zoom: %.2f | Offset: (%.0f, %.0f)", 
+    swprintf(buf, 256, L"TJSVG - %s | Zoom: %.2f | Offset: (%.0f, %.0f)",
              g_use_software_rendering ? L"Software" : L"GPU", g_zoom, g_offsetX, g_offsetY);
     SetWindowTextW(hwnd, buf);
 }
@@ -43,11 +46,11 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
             // 1. 同步交互参数到软件渲染器
             // 假设你在 SvgSoftwareRenderer 中定义了 updateTransform 接口
             g_soft_render->updateTransform(g_zoom, 0.0f, g_offsetX, g_offsetY);
-            
+
             // 2. 执行渲染
             g_soft_render->render(w, h);
-            
-            const uint8_t* pixels = g_soft_render->getFrameBuffer();
+
+            const uint8_t *pixels = g_soft_render->getFrameBuffer();
             BITMAPINFO bmi = {};
             bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
             bmi.bmiHeader.biWidth = w;
@@ -55,10 +58,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
             bmi.bmiHeader.biPlanes = 1;
             bmi.bmiHeader.biBitCount = 32;
             bmi.bmiHeader.biCompression = BI_RGB;
-            
+
             StretchDIBits(hdc, 0, 0, w, h, 0, 0, w, h, pixels, &bmi, DIB_RGB_COLORS, SRCCOPY);
-        }
-        else if (g_renderer) {
+        } else if (g_renderer) {
             // GPU 渲染器也应同步变换（此处视你 GPU 实现而定）
             g_renderer->render(w, h);
         }
@@ -70,7 +72,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
     case WM_MOUSEWHEEL: {
         float delta = GET_WHEEL_DELTA_WPARAM(wParam) > 0 ? 1.1f : 0.9f;
         g_zoom *= delta;
-        
+
         UpdateTitle(hwnd);
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
@@ -138,7 +140,39 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
     return DefWindowProc(hwnd, uMsg, wParam, lParam);
 }
 
-int RunApp(HINSTANCE hInstance, int nCmdShow, const std::string& svgPath) {
+void CenterSVG(HWND hwnd) {
+    if (!g_soft_render)
+        return;
+
+    RECT rect;
+    GetClientRect(hwnd, &rect);
+    float winW = (float)(rect.right - rect.left);
+    float winH = (float)(rect.bottom - rect.top);
+
+    auto bounds = g_soft_render->getContentBounds();
+    float svgW = bounds.maxX - bounds.minX;
+    float svgH = bounds.maxY - bounds.minY;
+
+    if (svgW <= 0 || svgH <= 0)
+        return;
+
+    // 1. 计算缩放比 (取 90% 的窗口大小防止贴边)
+    float scaleX = (winW * 0.9f) / svgW;
+    float scaleY = (winH * 0.9f) / svgH;
+    g_zoom = std::min(scaleX, scaleY);
+
+    // 2. 计算偏移量使内容居中
+    // 偏移量 = 窗口中心 - (内容中心 * 缩放)
+    float centerX = (bounds.minX + bounds.maxX) / 2.0f;
+    float centerY = (bounds.minY + bounds.maxY) / 2.0f;
+
+    g_offsetX = (winW / 2.0f) - (centerX * g_zoom);
+    g_offsetY = (winH / 2.0f) - (centerY * g_zoom);
+
+    UpdateTitle(hwnd);
+}
+
+int RunApp(HINSTANCE hInstance, int nCmdShow, const std::string &svgPath) {
     const wchar_t CLASS_NAME[] = L"SvgWindow";
     WNDCLASSW wc = {};
     wc.lpfnWndProc = WindowProc;
@@ -148,20 +182,20 @@ int RunApp(HINSTANCE hInstance, int nCmdShow, const std::string& svgPath) {
     RegisterClassW(&wc);
 
     HWND hwnd = CreateWindowExW(
-        0, CLASS_NAME, 
-        L"TJSVG - Pan & Zoom (Drag Left Mouse / Scroll Wheel)",
-        WS_OVERLAPPEDWINDOW, 
-        CW_USEDEFAULT, CW_USEDEFAULT, 1024, 768, 
-        NULL, NULL, hInstance, NULL
-    );
+        0, CLASS_NAME, L"TJSVG - Pan & Zoom (Drag Left Mouse / Scroll Wheel)", WS_OVERLAPPEDWINDOW,
+        CW_USEDEFAULT, CW_USEDEFAULT, 1024, 768, NULL, NULL, hInstance, NULL);
 
-    if (hwnd == NULL) return 0;
+    if (hwnd == NULL)
+        return 0;
 
     g_renderer = new SvgRenderer(hwnd);
     g_soft_render = new SvgSoftwareRenderer();
 
-    if (!g_soft_render->loadFromFile(svgPath)) {
-        MessageBoxA(hwnd, ("Failed to load: " + svgPath).c_str(), "Error", MB_ICONERROR);
+    if (g_soft_render->loadFromFile(svgPath)) {
+        // --- 核心修改：加载成功后立即居中 ---
+        CenterSVG(hwnd);
+    } else {
+        MessageBoxA(hwnd, "Failed to load SVG", "Error", MB_ICONERROR);
     }
 
     UpdateTitle(hwnd);
@@ -180,8 +214,9 @@ int RunApp(HINSTANCE hInstance, int nCmdShow, const std::string& svgPath) {
     return (int)msg.wParam;
 }
 
-int main(int argc, char* argv[]) {
+int main(int argc, char *argv[]) {
     std::string path = "./assets/test4.svg";
-    if (argc > 1) path = argv[1];
+    if (argc > 1)
+        path = argv[1];
     return RunApp(GetModuleHandle(NULL), SW_SHOWNORMAL, path);
 }
