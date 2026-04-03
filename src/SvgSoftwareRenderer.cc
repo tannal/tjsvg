@@ -97,9 +97,9 @@ void SvgSoftwareRenderer::render(int width, int height) {
 
 void SvgSoftwareRenderer::clear(ColorRGBA color) {
     for (int i = 0; i < m_width * m_height; ++i) {
-        m_frameBuffer[i * 4 + 0] = color.r;
+        m_frameBuffer[i * 4 + 0] = color.b;
         m_frameBuffer[i * 4 + 1] = color.g;
-        m_frameBuffer[i * 4 + 2] = color.b;
+        m_frameBuffer[i * 4 + 2] = color.r;
         m_frameBuffer[i * 4 + 3] = color.a;
     }
 }
@@ -107,11 +107,12 @@ void SvgSoftwareRenderer::clear(ColorRGBA color) {
 void SvgSoftwareRenderer::setPixel(int x, int y, ColorRGBA color) {
     if (x < 0 || x >= m_width || y < 0 || y >= m_height) return;
     int idx = (y * m_width + x) * 4;
-    // 简单的覆盖逻辑
-    m_frameBuffer[idx + 0] = color.r;
-    m_frameBuffer[idx + 1] = color.g;
-    m_frameBuffer[idx + 2] = color.b;
-    m_frameBuffer[idx + 3] = color.a;
+    
+    // 修改存储顺序为 BGRA 以匹配 Windows DIB
+    m_frameBuffer[idx + 0] = color.b; // Blue
+    m_frameBuffer[idx + 1] = color.g; // Green
+    m_frameBuffer[idx + 2] = color.r; // Red
+    m_frameBuffer[idx + 3] = color.a; // Alpha
 }
 
 void SvgSoftwareRenderer::drawRect(const Shape& rect) {
