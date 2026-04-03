@@ -9,7 +9,9 @@
 
 using namespace tjsvg;
 
-SvgSoftwareRenderer::SvgSoftwareRenderer() 
+static constexpr float PI = 3.14159265358979323846f;
+
+SvgSoftwareRenderer::SvgSoftwareRenderer()
     : m_width(0), m_height(0), m_zoom(1.0f), m_rotate(0.0f), m_tx(0.0f), m_ty(0.0f) {}
 
 SvgSoftwareRenderer::~SvgSoftwareRenderer() {}
@@ -28,11 +30,11 @@ bool SvgSoftwareRenderer::loadFromFile(const std::string& filepath) {
         std::cerr << "SVG Parse Error: " << e.what() << std::endl;
         return false;
     }
-    return true;
+    return (m_shapes.size() > 0);
 }
 
 Point SvgSoftwareRenderer::transformPoint(Point p) const {
-    // 应用 旋转 -> 缩放 -> 平移
+    // 先旋转，再缩放，后平移
     float s = std::sin(m_rotate);
     float c = std::cos(m_rotate);
     float rx = p.x * c - p.y * s;
@@ -40,322 +42,485 @@ Point SvgSoftwareRenderer::transformPoint(Point p) const {
     return { rx * m_zoom + m_tx, ry * m_zoom + m_ty };
 }
 
-void SvgSoftwareRenderer::sampleQuadraticBezier(Point p0, Point p1, Point p2, std::vector<Point>& outPoints, int segments) {
+// ============================================================
+//  贝塞尔曲线采样修复
+// ============================================================
+
+void SvgSoftwareRenderer::sampleQuadraticBezier(
+        Point p0, Point p1, Point p2,
+        std::vector<Point>& out, int segments) {
     for (int i = 1; i <= segments; ++i) {
-        float t = (float)i / (float)segments;
+        float t    = static_cast<float>(i) / segments;
         float invT = 1.0f - t;
-        float x = invT * invT * p0.x + 2 * invT * t * p1.x + t * t * p2.x;
-        float y = invT * invT * p0.y + 2 * invT * t * p1.y + t * t * p2.y;
-        outPoints.push_back({x, y});
+        // B(t) = (1-t)^2*P0 + 2(1-t)t*P1 + t^2*P2
+        out.push_back({
+            invT * invT * p0.x + 2.0f * invT * t * p1.x + t * t * p2.x,
+            invT * invT * p0.y + 2.0f * invT * t * p1.y + t * t * p2.y
+        });
     }
 }
 
-void SvgSoftwareRenderer::sampleCubicBezier(Point p0, Point p1, Point p2, Point p3, std::vector<Point>& outPoints, int segments) {
+void SvgSoftwareRenderer::sampleCubicBezier(
+        Point p0, Point p1, Point p2, Point p3,
+        std::vector<Point>& out, int segments) {
     for (int i = 1; i <= segments; ++i) {
-        float t = (float)i / (float)segments;
+        float t    = static_cast<float>(i) / segments;
         float invT = 1.0f - t;
-        float b0 = invT * invT * invT;
-        float b1 = 3 * invT * invT * t;
-        float b2 = 3 * invT * t * t;
-        float b3 = t * t * t;
-        float x = b0 * p0.x + b1 * p1.x + b2 * p2.x + b3 * p3.x;
-        float y = b0 * p0.y + b1 * p1.y + b2 * p2.y + b3 * p3.y;
-        outPoints.push_back({x, y});
+        float b0   = invT * invT * invT;
+        float b1   = 3.0f * invT * invT * t;
+        float b2   = 3.0f * invT * t   * t;
+        float b3   = t   * t   * t;
+        out.push_back({
+            b0 * p0.x + b1 * p1.x + b2 * p2.x + b3 * p3.x,
+            b0 * p0.y + b1 * p1.y + b2 * p2.y + b3 * p3.y
+        });
     }
 }
 
-void SvgSoftwareRenderer::processNode(std::shared_ptr<SvgElement> node) {
-    if (!node) return;
-    auto& attrs = node->attributes;
-    auto getF = [&](const std::string& k, float def = 0.0f) { 
-        return attrs.count(k) ? std::stof(attrs.at(k)) : def; 
+// ============================================================
+//  SVG 弧线采样修复
+// ============================================================
+
+void SvgSoftwareRenderer::sampleArc(
+        Point p0, float rx, float ry, float xAxisRotationDeg,
+        bool largeArc, bool sweep, Point p1,
+        std::vector<Point>& out, int segmentsPerQuarter) {
+
+    if (std::abs(rx) < 1e-6f || std::abs(ry) < 1e-6f) {
+        out.push_back(p1);
+        return;
+    }
+
+    float phi = xAxisRotationDeg * PI / 180.0f;
+    float cosPhi = std::cos(phi), sinPhi = std::sin(phi);
+
+    float dx = (p0.x - p1.x) * 0.5f;
+    float dy = (p0.y - p1.y) * 0.5f;
+    float x1p =  cosPhi * dx + sinPhi * dy;
+    float y1p = -sinPhi * dx + cosPhi * dy;
+
+    rx = std::abs(rx); ry = std::abs(ry);
+    float lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+    if (lambda > 1.0f) {
+        rx *= std::sqrt(lambda);
+        ry *= std::sqrt(lambda);
+    }
+
+    float rxSq = rx * rx, rySq = ry * ry;
+    float x1pSq = x1p * x1p, y1pSq = y1p * y1p;
+    float sign = (largeArc == sweep) ? -1.0f : 1.0f;
+    float num = std::max(0.0f, (rxSq * rySq - rxSq * y1pSq - rySq * x1pSq));
+    float den = rxSq * y1pSq + rySq * x1pSq;
+    float factor = sign * std::sqrt(num / den);
+
+    float cxp = factor * rx * y1p / ry;
+    float cyp = factor * -ry * x1p / rx;
+
+    float cx = cosPhi * cxp - sinPhi * cyp + (p0.x + p1.x) * 0.5f;
+    float cy = sinPhi * cxp + cosPhi * cyp + (p0.y + p1.y) * 0.5f;
+
+    auto angle = [](float ux, float uy, float vx, float vy) {
+        float dot = ux * vx + uy * vy;
+        float len = std::sqrt(ux * ux + uy * uy) * std::sqrt(vx * vx + vy * vy);
+        float a = std::acos(std::max(-1.0f, std::min(1.0f, dot / len)));
+        if (ux * vy - uy * vx < 0) a = -a;
+        return a;
     };
 
-    bool hasFill = true;
-    ColorRGBA fillColor = parseColor(attrs.count("fill") ? attrs.at("fill") : "black", &hasFill);
-    bool hasStroke = false;
-    ColorRGBA strokeColor = parseColor(attrs.count("stroke") ? attrs.at("stroke") : "none", &hasStroke);
-    float sw = getF("stroke-width", 1.0f);
+    float startAngle = angle(1, 0, (x1p - cxp) / rx, (y1p - cyp) / ry);
+    float deltaAngle = angle((x1p - cxp) / rx, (y1p - cyp) / ry, (-x1p - cxp) / rx, (-y1p - cyp) / ry);
 
-    Shape shape;
-    shape.fillColor = fillColor;
-    shape.strokeColor = strokeColor;
-    shape.strokeWidth = sw;
-    shape.hasFill = hasFill;
-    shape.hasStroke = hasStroke;
+    if (!sweep && deltaAngle > 0) deltaAngle -= 2 * PI;
+    if (sweep && deltaAngle < 0) deltaAngle += 2 * PI;
 
-    if (node->tagName == "rect") {
-        shape.type = ShapeType::Rect;
-        shape.rectX = getF("x"); shape.rectY = getF("y");
-        shape.rectW = getF("width"); shape.rectH = getF("height");
-        shape.isClosed = true;
-        m_shapes.push_back(shape);
-    } 
-    else if (node->tagName == "circle") {
-        shape.type = ShapeType::Circle;
-        shape.cx = getF("cx"); shape.cy = getF("cy"); shape.r = getF("r");
-        shape.isClosed = true;
-        m_shapes.push_back(shape);
+    int totalSegs = std::max(2, (int)(std::ceil(std::abs(deltaAngle) / (PI / 2.0f)) * segmentsPerQuarter));
+    for (int i = 1; i <= totalSegs; ++i) {
+        float a = startAngle + deltaAngle * (float)i / totalSegs;
+        out.push_back({
+            cosPhi * rx * std::cos(a) - sinPhi * ry * std::sin(a) + cx,
+            sinPhi * rx * std::cos(a) + cosPhi * ry * std::sin(a) + cy
+        });
     }
-    else if (node->tagName == "path") {
-        shape.type = ShapeType::Path;
-        std::string d = attrs.count("d") ? attrs.at("d") : "";
-        std::replace(d.begin(), d.end(), ',', ' ');
-        std::stringstream ss(d);
-        char cmd;
-        Point cur = {0, 0}, subStart = {0, 0};
-        
-        while (ss >> cmd) {
-            bool isRelative = islower(cmd);
-            char lowerCmd = (char)tolower(cmd);
-
-            if (lowerCmd == 'm') {
-                Point p; ss >> p.x >> p.y;
-                if (isRelative) { p.x += cur.x; p.y += cur.y; }
-                cur = p; subStart = p;
-                shape.pathPoints.push_back(cur);
-            } else if (lowerCmd == 'l') {
-                Point p; ss >> p.x >> p.y;
-                if (isRelative) { p.x += cur.x; p.y += cur.y; }
-                cur = p;
-                shape.pathPoints.push_back(cur);
-            } else if (lowerCmd == 'q') {
-                Point p1, p2; ss >> p1.x >> p1.y >> p2.x >> p2.y;
-                if (isRelative) { p1.x += cur.x; p1.y += cur.y; p2.x += cur.x; p2.y += cur.y; }
-                sampleQuadraticBezier(cur, p1, p2, shape.pathPoints, 20);
-                cur = p2;
-            } else if (lowerCmd == 'c') {
-                Point p1, p2, p3; ss >> p1.x >> p1.y >> p2.x >> p2.y >> p3.x >> p3.y;
-                if (isRelative) { 
-                    p1.x += cur.x; p1.y += cur.y; 
-                    p2.x += cur.x; p2.y += cur.y; 
-                    p3.x += cur.x; p3.y += cur.y; 
-                }
-                sampleCubicBezier(cur, p1, p2, p3, shape.pathPoints, 30);
-                cur = p3;
-            } else if (lowerCmd == 'z') {
-                shape.isClosed = true;
-                cur = subStart;
-            }
-        }
-        if (!shape.pathPoints.empty()) m_shapes.push_back(shape);
-    }
-
-    for (auto& child : node->children) processNode(child);
 }
+
+// ============================================================
+//  路径解析状态机修复
+// ============================================================
+
+static bool skipDelimiters(std::istream& ss) {
+    while (true) {
+        int c = ss.peek();
+        if (c == ' ' || c == ',' || c == '\t' || c == '\n' || c == '\r') ss.get();
+        else break;
+    }
+    return ss.peek() != EOF;
+}
+
+void SvgSoftwareRenderer::parsePath(const std::string& d, Shape& baseShape) {
+    std::istringstream ss(d);
+    char cmd = '\0', lastCmd = '\0';
+    Point cur = {0, 0}, subStart = {0, 0};
+    Point lastCubicCtrl = {0, 0}, lastQuadCtrl = {0, 0};
+    std::vector<Point> subPoints;
+    bool subClosed = false;
+
+    auto flush = [&]() {
+        if (subPoints.empty()) return;
+        Shape s = baseShape;
+        s.type = ShapeType::Path;
+        s.pathPoints = subPoints;
+        s.isClosed = subClosed;
+        m_shapes.push_back(s);
+        subPoints.clear();
+        subClosed = false;
+    };
+
+    while (skipDelimiters(ss)) {
+        if (std::isalpha(ss.peek())) {
+            ss >> cmd;
+        } else if (lastCmd == '\0') {
+            break; // 无效起始
+        }
+
+        bool rel = std::islower(cmd);
+        char type = std::tolower(cmd);
+
+        auto toAbs = [&](float x, float y) -> Point {
+            return rel ? Point{x + cur.x, y + cur.y} : Point{x, y};
+        };
+
+        if (type == 'm') {
+            flush();
+            float x, y; ss >> x >> y;
+            cur = toAbs(x, y);
+            subStart = cur;
+            subPoints.push_back(cur);
+            cmd = rel ? 'l' : 'L'; // M 之后如果是坐标对，视为 L
+        } 
+        else if (type == 'l') {
+            float x, y; ss >> x >> y;
+            cur = toAbs(x, y);
+            subPoints.push_back(cur);
+        }
+        else if (type == 'h') {
+            float x; ss >> x;
+            cur.x = rel ? cur.x + x : x;
+            subPoints.push_back(cur);
+        }
+        else if (type == 'v') {
+            float y; ss >> y;
+            cur.y = rel ? cur.y + y : y;
+            subPoints.push_back(cur);
+        }
+        else if (type == 'c') {
+            float x1, y1, x2, y2, x, y;
+            ss >> x1 >> y1 >> x2 >> y2 >> x >> y;
+            Point p1 = toAbs(x1, y1), p2 = toAbs(x2, y2), p3 = toAbs(x, y);
+            sampleCubicBezier(cur, p1, p2, p3, subPoints, 25);
+            lastCubicCtrl = p2; cur = p3;
+        }
+        else if (type == 's') {
+            float x2, y2, x, y; ss >> x2 >> y2 >> x >> y;
+            Point p1 = (std::tolower(lastCmd) == 'c' || std::tolower(lastCmd) == 's') 
+                       ? Point{2*cur.x - lastCubicCtrl.x, 2*cur.y - lastCubicCtrl.y} : cur;
+            Point p2 = toAbs(x2, y2), p3 = toAbs(x, y);
+            sampleCubicBezier(cur, p1, p2, p3, subPoints, 25);
+            lastCubicCtrl = p2; cur = p3;
+        }
+        else if (type == 'q') {
+            float x1, y1, x, y; ss >> x1 >> y1 >> x >> y;
+            Point p1 = toAbs(x1, y1), p2 = toAbs(x, y);
+            sampleQuadraticBezier(cur, p1, p2, subPoints, 20);
+            lastQuadCtrl = p1; cur = p2;
+        }
+        else if (type == 't') {
+            float x, y; ss >> x >> y;
+            Point p1 = (std::tolower(lastCmd) == 'q' || std::tolower(lastCmd) == 't')
+                       ? Point{2*cur.x - lastQuadCtrl.x, 2*cur.y - lastQuadCtrl.y} : cur;
+            Point p2 = toAbs(x, y);
+            sampleQuadraticBezier(cur, p1, p2, subPoints, 20);
+            lastQuadCtrl = p1; cur = p2;
+        }
+        else if (type == 'a') {
+            float rx, ry, rot, x, y; int laf, swf;
+            ss >> rx >> ry >> rot >> laf >> swf >> x >> y;
+            Point p1 = toAbs(x, y);
+            sampleArc(cur, rx, ry, rot, laf!=0, swf!=0, p1, subPoints, 8);
+            cur = p1;
+        }
+        else if (type == 'z') {
+            if (!subPoints.empty() && (std::abs(cur.x - subStart.x) > 1e-3f || std::abs(cur.y - subStart.y) > 1e-3f))
+                subPoints.push_back(subStart);
+            subClosed = true;
+            cur = subStart;
+            flush();
+        }
+        lastCmd = cmd;
+    }
+    flush();
+}
+
+// ============================================================
+//  渲染管线修复
+// ============================================================
 
 void SvgSoftwareRenderer::render(int width, int height) {
     if (m_width != width || m_height != height) {
         m_width = width; m_height = height;
         m_frameBuffer.assign(width * height * 4, 255);
     }
-    clear({255, 255, 255, 255});
+    clear({255, 255, 255, 255}); // 背景白色
 
     for (auto& shape : m_shapes) {
-        // 创建一个用于渲染的临时拷贝，应用变换
-        Shape s = shape;
-        s.strokeWidth = shape.strokeWidth * m_zoom;
-
-        if (s.type == ShapeType::Rect) {
-            Point p1 = transformPoint({shape.rectX, shape.rectY});
-            Point p2 = transformPoint({shape.rectX + shape.rectW, shape.rectY + shape.rectH});
-            s.rectX = std::min(p1.x, p2.x); s.rectY = std::min(p1.y, p2.y);
-            s.rectW = std::abs(p1.x - p2.x); s.rectH = std::abs(p1.y - p2.y);
-            s.x = s.rectX - s.strokeWidth; s.y = s.rectY - s.strokeWidth;
-            s.w = s.rectW + s.strokeWidth * 2; s.h = s.rectH + s.strokeWidth * 2;
-            drawRect(s);
-        } 
-        else if (s.type == ShapeType::Circle) {
-            Point center = transformPoint({shape.cx, shape.cy});
-            s.cx = center.x; s.cy = center.y;
-            s.r = shape.r * m_zoom;
-            s.x = s.cx - s.r - s.strokeWidth; s.y = s.cy - s.r - s.strokeWidth;
-            s.w = s.h = (s.r + s.strokeWidth) * 2;
-            drawCircle(s);
-        }
-        else if (s.type == ShapeType::Path) {
-            for (auto& pt : s.pathPoints) pt = transformPoint(pt);
-            
-            float minX = s.pathPoints[0].x, maxX = minX, minY = s.pathPoints[0].y, maxY = minY;
-            for (const auto& p : s.pathPoints) {
-                minX = std::min(minX, p.x); maxX = std::max(maxX, p.x);
-                minY = std::min(minY, p.y); maxY = std::max(maxY, p.y);
-            }
-            s.x = minX - s.strokeWidth; s.y = minY - s.strokeWidth;
-            s.w = (maxX - minX) + s.strokeWidth * 2; s.h = (maxY - minY) + s.strokeWidth * 2;
-            drawPath(s);
-        }
+        if (shape.type == ShapeType::Rect) drawRect(shape);
+        else if (shape.type == ShapeType::Circle) drawCircle(shape);
+        else if (shape.type == ShapeType::Path) drawPath(shape);
     }
 }
 
 void SvgSoftwareRenderer::clear(ColorRGBA color) {
     for (int i = 0; i < m_width * m_height; ++i) {
-        int idx = i * 4;
-        m_frameBuffer[idx + 0] = color.b;
-        m_frameBuffer[idx + 1] = color.g;
-        m_frameBuffer[idx + 2] = color.r;
-        m_frameBuffer[idx + 3] = color.a;
+        m_frameBuffer[i*4 + 0] = color.b;
+        m_frameBuffer[i*4 + 1] = color.g;
+        m_frameBuffer[i*4 + 2] = color.r;
+        m_frameBuffer[i*4 + 3] = color.a;
     }
 }
 
 void SvgSoftwareRenderer::setPixel(int x, int y, ColorRGBA color) {
     if (x < 0 || x >= m_width || y < 0 || y >= m_height || color.a == 0) return;
     int idx = (y * m_width + x) * 4;
-    
-    // 简易 Alpha 混合
     if (color.a == 255) {
         m_frameBuffer[idx + 0] = color.b;
         m_frameBuffer[idx + 1] = color.g;
         m_frameBuffer[idx + 2] = color.r;
     } else {
-        float alpha = color.a / 255.0f;
-        m_frameBuffer[idx + 0] = (uint8_t)(color.b * alpha + m_frameBuffer[idx+0] * (1.0f - alpha));
-        m_frameBuffer[idx + 1] = (uint8_t)(color.g * alpha + m_frameBuffer[idx+1] * (1.0f - alpha));
-        m_frameBuffer[idx + 2] = (uint8_t)(color.r * alpha + m_frameBuffer[idx+2] * (1.0f - alpha));
-    }
-}
-
-float SvgSoftwareRenderer::pointToLineDist(Point p, Point a, Point b) {
-    float dx = b.x - a.x;
-    float dy = b.y - a.y;
-    float l2 = dx*dx + dy*dy;
-    if (l2 == 0.0) return std::sqrt(std::pow(p.x - a.x, 2) + std::pow(p.y - a.y, 2));
-    float t = std::max(0.0f, std::min(1.0f, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2));
-    return std::sqrt(std::pow(p.x - (a.x + t * dx), 2) + std::pow(p.y - (a.y + t * dy), 2));
-}
-
-void SvgSoftwareRenderer::drawRect(const Shape& rect) {
-    float hw = rect.strokeWidth / 2.0f;
-    int x_start = std::max(0, (int)rect.x), x_end = std::min(m_width, (int)(rect.x + rect.w + 1));
-    int y_start = std::max(0, (int)rect.y), y_end = std::min(m_height, (int)(rect.y + rect.h + 1));
-
-    for (int y = y_start; y < y_end; ++y) {
-        for (int x = x_start; x < x_end; ++x) {
-            if (rect.hasFill && x >= rect.rectX && x < rect.rectX + rect.rectW && y >= rect.rectY && y < rect.rectY + rect.rectH) {
-                setPixel(x, y, rect.fillColor);
-            }
-            if (rect.hasStroke) {
-                Point p = {(float)x, (float)y};
-                Point p1 = {rect.rectX, rect.rectY}, p2 = {rect.rectX + rect.rectW, rect.rectY};
-                Point p3 = {rect.rectX + rect.rectW, rect.rectY + rect.rectH}, p4 = {rect.rectX, rect.rectY + rect.rectH};
-                if (pointToLineDist(p, p1, p2) <= hw || pointToLineDist(p, p2, p3) <= hw || 
-                    pointToLineDist(p, p3, p4) <= hw || pointToLineDist(p, p4, p1) <= hw) {
-                    setPixel(x, y, rect.strokeColor);
-                }
-            }
-        }
-    }
-}
-
-void SvgSoftwareRenderer::drawCircle(const Shape& circle) {
-    float hw = circle.strokeWidth / 2.0f;
-    int x_start = std::max(0, (int)circle.x), x_end = std::min(m_width, (int)(circle.x + circle.w + 1));
-    int y_start = std::max(0, (int)circle.y), y_end = std::min(m_height, (int)(circle.y + circle.h + 1));
-
-    for (int y = y_start; y < y_end; ++y) {
-        for (int x = x_start; x < x_end; ++x) {
-            float dist = std::sqrt(std::pow(x - circle.cx, 2) + std::pow(y - circle.cy, 2));
-            if (circle.hasFill && dist <= circle.r) setPixel(x, y, circle.fillColor);
-            if (circle.hasStroke && std::abs(dist - circle.r) <= hw) setPixel(x, y, circle.strokeColor);
-        }
+        float a = color.a / 255.0f;
+        m_frameBuffer[idx + 0] = (uint8_t)(color.b * a + m_frameBuffer[idx+0] * (1-a));
+        m_frameBuffer[idx + 1] = (uint8_t)(color.g * a + m_frameBuffer[idx+1] * (1-a));
+        m_frameBuffer[idx + 2] = (uint8_t)(color.r * a + m_frameBuffer[idx+2] * (1-a));
     }
 }
 
 void SvgSoftwareRenderer::drawPath(const Shape& path) {
-    if (path.pathPoints.size() < 2) return;
+    if (path.pathPoints.empty()) return;
+    std::vector<Point> screenPts;
+    for (const auto& p : path.pathPoints) screenPts.push_back(transformPoint(p));
 
-    if (path.hasFill && path.pathPoints.size() >= 3) {
-        int y_start = std::max(0, (int)path.y), y_end = std::min(m_height, (int)(path.y + path.h + 1));
-        for (int y = y_start; y < y_end; ++y) {
-            std::vector<float> intersectX;
-            float fy = (float)y + 0.5f; // 使用像素中心
-            size_t n = path.pathPoints.size();
-            for (size_t i = 0; i < n; ++i) {
-                const auto& p1 = path.pathPoints[i];
-                const auto& p2 = path.pathPoints[(i + 1) % n];
-                if ((p1.y <= fy && p2.y > fy) || (p2.y <= fy && p1.y > fy)) {
-                    intersectX.push_back(p1.x + (fy - p1.y) * (p2.x - p1.x) / (p2.y - p1.y));
-                }
-            }
-            std::sort(intersectX.begin(), intersectX.end());
-            for (size_t i = 0; i + 1 < intersectX.size(); i += 2) {
-                int x_left = (int)std::ceil(intersectX[i]);
-                int x_right = (int)std::floor(intersectX[i+1]);
-                for (int x = std::max(0, x_left); x <= std::min(m_width-1, x_right); ++x) {
-                    setPixel(x, y, path.fillColor);
-                }
-            }
+    if (path.hasFill && screenPts.size() >= 3)
+        fillPathEvenOdd(screenPts, path.fillColor);
+
+    if (path.hasStroke)
+        strokePath(screenPts, path.strokeColor, path.strokeWidth * m_zoom, path.isClosed);
+}
+
+void SvgSoftwareRenderer::fillPathEvenOdd(const std::vector<Point>& points, ColorRGBA color) {
+    std::vector<Edge> edges;
+    for (size_t i = 0; i < points.size(); ++i) {
+        Point p1 = points[i], p2 = points[(i + 1) % points.size()];
+        if (std::abs(p1.y - p2.y) < 1e-4f) continue;
+        Edge e;
+        e.yMin = std::min(p1.y, p2.y);
+        e.yMax = std::max(p1.y, p2.y);
+        e.xAtYMin = (p1.y < p2.y) ? p1.x : p2.x;
+        e.slopeInv = (p2.x - p1.x) / (p2.y - p1.y);
+        edges.push_back(e);
+    }
+    if (edges.empty()) return;
+
+    float minY = points[0].y, maxY = minY;
+    for (auto& p : points) { minY = std::min(minY, p.y); maxY = std::max(maxY, p.y); }
+
+    int y0 = std::max(0, (int)std::floor(minY)), y1 = std::min(m_height-1, (int)std::ceil(maxY));
+    for (int y = y0; y <= y1; ++y) {
+        float py = y + 0.5f;
+        std::vector<float> xs;
+        for (const auto& e : edges) {
+            if (py >= e.yMin && py < e.yMax)
+                xs.push_back(e.xAtYMin + (py - e.yMin) * e.slopeInv);
+        }
+        std::sort(xs.begin(), xs.end());
+        for (size_t i = 0; i + 1 < xs.size(); i += 2) {
+            int xStart = std::max(0, (int)std::ceil(xs[i]));
+            int xEnd = std::min(m_width-1, (int)std::floor(xs[i+1]));
+            for (int x = xStart; x <= xEnd; ++x) setPixel(x, y, color);
         }
     }
+}
 
-    if (path.hasStroke) {
-        float hw = path.strokeWidth / 2.0f;
-        int x_start = std::max(0, (int)path.x), x_end = std::min(m_width, (int)(path.x + path.w + 1));
-        int y_start = std::max(0, (int)path.y), y_end = std::min(m_height, (int)(path.y + path.h + 1));
-        size_t n = path.pathPoints.size();
-        size_t numEdges = path.isClosed ? n : (n - 1);
+void SvgSoftwareRenderer::strokePath(const std::vector<Point>& points, ColorRGBA color, float width, bool closed) {
+    if (points.size() < 2) return;
+    float hw = width * 0.5f;
+    auto distSq = [&](Point p, Point a, Point b) {
+        float dx = b.x - a.x, dy = b.y - a.y;
+        float l2 = dx*dx + dy*dy;
+        if (l2 < 1e-6f) return (p.x-a.x)*(p.x-a.x) + (p.y-a.y)*(p.y-a.y);
+        float t = std::max(0.0f, std::min(1.0f, ((p.x-a.x)*dx + (p.y-a.y)*dy) / l2));
+        float nx = a.x + t*dx, ny = a.y + t*dy;
+        return (p.x-nx)*(p.x-nx) + (p.y-ny)*(p.y-ny);
+    };
 
-        for (int y = y_start; y < y_end; ++y) {
-            for (int x = x_start; x < x_end; ++x) {
-                for (size_t i = 0; i < numEdges; ++i) {
-                    if (pointToLineDist({(float)x, (float)y}, path.pathPoints[i], path.pathPoints[(i + 1) % n]) <= hw) {
-                        setPixel(x, y, path.strokeColor);
-                        break;
-                    }
+    float minX = points[0].x, maxX = minX, minY = points[0].y, maxY = minY;
+    for (auto& p : points) {
+        minX = std::min(minX, p.x); maxX = std::max(maxX, p.x);
+        minY = std::min(minY, p.y); maxY = std::max(maxY, p.y);
+    }
+
+    int x0 = std::max(0, (int)(minX - hw)), x1 = std::min(m_width-1, (int)(maxX + hw));
+    int y0 = std::max(0, (int)(minY - hw)), y1 = std::min(m_height-1, (int)(maxY + hw));
+    float hwSq = hw * hw;
+
+    for (int y = y0; y <= y1; ++y) {
+        for (int x = x0; x <= x1; ++x) {
+            Point p = {(float)x, (float)y};
+            size_t count = closed ? points.size() : points.size() - 1;
+            for (size_t i = 0; i < count; ++i) {
+                if (distSq(p, points[i], points[(i+1)%points.size()]) <= hwSq) {
+                    setPixel(x, y, color);
+                    break;
                 }
             }
         }
     }
 }
 
+void SvgSoftwareRenderer::processNode(std::shared_ptr<SvgElement> node) {
+    if (!node) return;
+    auto getAttr = [&](const std::string& k, std::string def="") { return node->attributes.count(k) ? node->attributes.at(k) : def; };
+    
+    Shape s;
+    s.fillColor = parseColor(getAttr("fill", "black"), &s.hasFill);
+    s.strokeColor = parseColor(getAttr("stroke", "none"), &s.hasStroke);
+    s.strokeWidth = std::stof(getAttr("stroke-width", "1"));
+
+    if (node->tagName == "rect") {
+        s.type = ShapeType::Rect;
+        s.rectX = std::stof(getAttr("x", "0")); s.rectY = std::stof(getAttr("y", "0"));
+        s.rectW = std::stof(getAttr("width", "0")); s.rectH = std::stof(getAttr("height", "0"));
+        m_shapes.push_back(s);
+    } else if (node->tagName == "circle") {
+        s.type = ShapeType::Circle;
+        s.cx = std::stof(getAttr("cx", "0")); s.cy = std::stof(getAttr("cy", "0"));
+        s.r = std::stof(getAttr("r", "0"));
+        m_shapes.push_back(s);
+    } else if (node->tagName == "path") {
+        parsePath(getAttr("d"), s);
+    }
+
+    for (auto& child : node->children) processNode(child);
+}
+
+void SvgSoftwareRenderer::drawRect(const Shape& rect) {
+    std::vector<Point> pts = { {rect.rectX, rect.rectY}, {rect.rectX+rect.rectW, rect.rectY}, 
+                               {rect.rectX+rect.rectW, rect.rectY+rect.rectH}, {rect.rectX, rect.rectY+rect.rectH} };
+    Shape s = rect; s.type = ShapeType::Path; s.pathPoints = pts; s.isClosed = true;
+    drawPath(s);
+}
+
+void SvgSoftwareRenderer::drawCircle(const Shape& circle) {
+    Point c = transformPoint({circle.cx, circle.cy});
+    float r = circle.r * m_zoom, hw = (circle.strokeWidth * m_zoom) * 0.5f;
+    int x0 = std::max(0, (int)(c.x-r-hw)), x1 = std::min(m_width-1, (int)(c.x+r+hw));
+    int y0 = std::max(0, (int)(c.y-r-hw)), y1 = std::min(m_height-1, (int)(c.y+r+hw));
+    for (int y=y0; y<=y1; ++y) {
+        for (int x=x0; x<=x1; ++x) {
+            float d = std::sqrt((x-c.x)*(x-c.x) + (y-c.y)*(y-c.y));
+            if (circle.hasFill && d <= r) setPixel(x, y, circle.fillColor);
+            if (circle.hasStroke && std::abs(d-r) <= hw) setPixel(x, y, circle.strokeColor);
+        }
+    }
+}
+
+// ============================================================
+//  包围盒
+// ============================================================
+
 SvgSoftwareRenderer::Bounds SvgSoftwareRenderer::getContentBounds() const {
     if (m_shapes.empty()) return {0, 0, 0, 0};
-
     float minX = 1e10f, minY = 1e10f, maxX = -1e10f, maxY = -1e10f;
+
     for (const auto& s : m_shapes) {
-        float left, top, right, bottom;
+        float l, t, r, b;
         if (s.type == ShapeType::Rect) {
-            left = s.rectX; top = s.rectY;
-            right = s.rectX + s.rectW; bottom = s.rectY + s.rectH;
+            l = s.rectX; t = s.rectY;
+            r = s.rectX + s.rectW; b = s.rectY + s.rectH;
         } else if (s.type == ShapeType::Circle) {
-            left = s.cx - s.r; top = s.cy - s.r;
-            right = s.cx + s.r; bottom = s.cy + s.r;
-        } else { // Path
+            l = s.cx - s.r; t = s.cy - s.r;
+            r = s.cx + s.r; b = s.cy + s.r;
+        } else {
             if (s.pathPoints.empty()) continue;
-            left = s.pathPoints[0].x; right = left;
-            top = s.pathPoints[0].y; bottom = top;
+            l = r = s.pathPoints[0].x;
+            t = b = s.pathPoints[0].y;
             for (const auto& p : s.pathPoints) {
-                left = std::min(left, p.x); right = std::max(right, p.x);
-                top = std::min(top, p.y); bottom = std::max(bottom, p.y);
+                l = std::min(l, p.x); r = std::max(r, p.x);
+                t = std::min(t, p.y); b = std::max(b, p.y);
             }
         }
-        minX = std::min(minX, left); maxX = std::max(maxX, right);
-        minY = std::min(minY, top); maxY = std::max(maxY, bottom);
+        minX = std::min(minX, l); maxX = std::max(maxX, r);
+        minY = std::min(minY, t); maxY = std::max(maxY, b);
     }
     return {minX, minY, maxX, maxY};
 }
 
+// ============================================================
+//  颜色解析
+// ============================================================
+
 ColorRGBA SvgSoftwareRenderer::parseColor(std::string s, bool* outHasColor) {
     if (outHasColor) *outHasColor = true;
     std::transform(s.begin(), s.end(), s.begin(), ::tolower);
-    if (s == "none" || s == "") { if (outHasColor) *outHasColor = false; return {0,0,0,0}; }
-    if (s == "red") return {255, 0, 0, 255};
-    if (s == "blue") return {0, 0, 255, 255};
-    if (s == "green") return {0, 128, 0, 255};
-    if (s == "yellow") return {255, 255, 0, 255};
-    if (s == "black") return {0, 0, 0, 255};
-    if (s == "white") return {255, 255, 255, 255};
-    if (s[0] == '#' && (s.length() == 7 || s.length() == 4)) {
-        try {
-            if (s.length() == 4) {
-                uint8_t r = std::stoul(s.substr(1,1), nullptr, 16);
-                uint8_t g = std::stoul(s.substr(2,1), nullptr, 16);
-                uint8_t b = std::stoul(s.substr(3,1), nullptr, 16);
-                return {(uint8_t)(r*17), (uint8_t)(g*17), (uint8_t)(b*17), 255};
-            }
-            uint32_t c = std::stoul(s.substr(1), nullptr, 16);
-            return {(uint8_t)((c >> 16) & 0xFF), (uint8_t)((c >> 8) & 0xFF), (uint8_t)(c & 0xFF), 255};
-        } catch(...) {}
+    if (s == "none" || s.empty()) {
+        if (outHasColor) *outHasColor = false;
+        return {0, 0, 0, 0};
     }
-    return {0, 0, 0, 255};
+    // 命名颜色（可按需扩充）
+    static const struct { const char* name; ColorRGBA c; } namedColors[] = {
+        {"black",   {0,   0,   0,   255}},
+        {"white",   {255, 255, 255, 255}},
+        {"red",     {255, 0,   0,   255}},
+        {"green",   {0,   128, 0,   255}},
+        {"blue",    {0,   0,   255, 255}},
+        {"yellow",  {255, 255, 0,   255}},
+        {"cyan",    {0,   255, 255, 255}},
+        {"magenta", {255, 0,   255, 255}},
+        {"orange",  {255, 165, 0,   255}},
+        {"purple",  {128, 0,   128, 255}},
+        {"gray",    {128, 128, 128, 255}},
+        {"grey",    {128, 128, 128, 255}},
+        {"pink",    {255, 192, 203, 255}},
+        {"brown",   {165, 42,  42,  255}},
+    };
+    for (const auto& nc : namedColors)
+        if (s == nc.name) return nc.c;
+
+    // #RGB 或 #RRGGBB
+    if (s.size() >= 1 && s[0] == '#') {
+        try {
+            if (s.size() == 4) {
+                uint8_t rv = static_cast<uint8_t>(std::stoul(s.substr(1,1), nullptr, 16));
+                uint8_t gv = static_cast<uint8_t>(std::stoul(s.substr(2,1), nullptr, 16));
+                uint8_t bv = static_cast<uint8_t>(std::stoul(s.substr(3,1), nullptr, 16));
+                return {static_cast<uint8_t>(rv*17),
+                        static_cast<uint8_t>(gv*17),
+                        static_cast<uint8_t>(bv*17), 255};
+            }
+            if (s.size() == 7) {
+                uint32_t c = static_cast<uint32_t>(std::stoul(s.substr(1), nullptr, 16));
+                return {static_cast<uint8_t>((c >> 16) & 0xFF),
+                        static_cast<uint8_t>((c >>  8) & 0xFF),
+                        static_cast<uint8_t>( c        & 0xFF), 255};
+            }
+        } catch (...) {}
+    }
+
+    // rgb(r,g,b)
+    if (s.rfind("rgb(", 0) == 0) {
+        int rv = 0, gv = 0, bv = 0;
+        if (std::sscanf(s.c_str(), "rgb(%d,%d,%d)", &rv, &gv, &bv) == 3)
+            return {static_cast<uint8_t>(rv),
+                    static_cast<uint8_t>(gv),
+                    static_cast<uint8_t>(bv), 255};
+    }
+
+    return {0, 0, 0, 255}; // 未知颜色 -> 黑色
 }
