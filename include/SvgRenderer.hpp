@@ -1,53 +1,57 @@
 #pragma once
 
-#include <windows.h>
-#include <gdiplus.h>
+#include <d3d11.h>
+#include <directxmath.h>
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
-#include <memory>
-#include <map>
+#include <wrl/client.h>
 
 namespace tjsvg {
-
-
-// 向前声明，避免头文件循环引用
 struct SvgElement;
+}
 
 class SvgRenderer {
 public:
-    SvgRenderer();
+    SvgRenderer(HWND hwnd);
     ~SvgRenderer();
 
-    /**
-     * @brief 从文件加载 SVG 并触发解析流程
-     * 流程：File -> Lexer (Tokens) -> Parser (DOM Tree) -> Renderer (Shapes)
-     */
-    bool loadFromFile(const std::string& filepath);
-    
-    /**
-     * @brief 在指定的设备上下文 (HDC) 上渲染所有解析出的形状
-     */
-    void render(HDC hdc, int width, int height);
+    bool loadFromFile(const std::string &filepath);
+    void render(int width, int height);
 
 private:
-    // 渲染器内部使用的轻量级形状表示
     struct Shape {
         enum Type { Circle, Rect } type;
-        Gdiplus::RectF bounds;
-        Gdiplus::Color color;
+        DirectX::XMFLOAT2 position;
+        DirectX::XMFLOAT2 size;
+        DirectX::XMFLOAT4 color;
     };
 
+    struct ConstantBufferData {
+        DirectX::XMFLOAT4 color;
+        DirectX::XMFLOAT2 screenRes;
+        float isCircle;
+        float padding;
+        DirectX::XMFLOAT2 rectPos;  // 新增
+        DirectX::XMFLOAT2 rectSize; // 新增
+    };
+
+    // D3D11 资源
+    Microsoft::WRL::ComPtr<ID3D11Device> m_device;
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> m_context;
+    Microsoft::WRL::ComPtr<IDXGISwapChain> m_swapChain;
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> m_renderTargetView;
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> m_vertexShader;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> m_pixelShader;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> m_constantBuffer;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> m_vertexBuffer;
+    Microsoft::WRL::ComPtr<ID3D11InputLayout> m_inputLayout;
+
     std::vector<Shape> m_shapes;
-    ULONG_PTR m_gdiplusToken;
 
-    /**
-     * @brief 递归处理解析出的 SvgElement 树
-     */
-    void processNode(std::shared_ptr<SvgElement> node);
-
-    /**
-     * @brief 将字符串格式的颜色（如 "red" 或 "#FF0000"）转换为 Gdiplus::Color
-     */
-    Gdiplus::Color parseColor(std::string colorStr);
+    void initD3D(HWND hwnd);
+    void initPipeline();
+    void processNode(std::shared_ptr<tjsvg::SvgElement> node);
+    DirectX::XMFLOAT4 parseColorToVec4(std::string colorStr);
 };
-}
