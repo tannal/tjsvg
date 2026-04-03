@@ -8,6 +8,11 @@
 namespace tjsvg {
     struct SvgElement;
 
+    // 简单点结构
+    struct Point {
+        float x, y;
+    };
+
     // 像素颜色结构体 (RGBA 格式)
     struct ColorRGBA {
         uint8_t r, g, b, a;
@@ -28,13 +33,14 @@ namespace tjsvg {
         const uint8_t* getFrameBuffer() const { return m_frameBuffer.data(); }
 
     private:
-        enum class ShapeType { Rect, Circle };
+        enum class ShapeType { Rect, Circle, Path };
 
         struct Shape {
             ShapeType type;
-            float x, y, w, h; // 边界框
-            float cx, cy, r;  // 圆形专用参数
+            float x, y, w, h;      // 边界框（对 Path 也是必要的性能优化）
+            float cx, cy, r;       // 圆形专用参数
             ColorRGBA color;
+            std::vector<Point> pathPoints; // 存储路径/多边形顶点
         };
 
         std::vector<Shape> m_shapes;
@@ -50,6 +56,7 @@ namespace tjsvg {
         void clear(ColorRGBA color);
         void drawRect(const Shape& rect);
         void drawCircle(const Shape& circle);
+        void drawPath(const Shape& path); // 新增：多边形扫描线填充
         
         // 像素读写点
         void setPixel(int x, int y, ColorRGBA color);

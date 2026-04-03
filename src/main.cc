@@ -96,7 +96,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
     g_soft_render = new SvgSoftwareRenderer();
 
     // 4. 加载并解析 SVG (两个渲染器都加载)
-    const std::string svgPath = "./assets/test.svg";
+    const std::string svgPath = "./assets/test-path.svg";
     bool load1 = g_renderer->loadFromFile(svgPath);
     bool load2 = g_soft_render->loadFromFile(svgPath);
 
