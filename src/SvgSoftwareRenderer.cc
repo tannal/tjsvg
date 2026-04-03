@@ -30,47 +30,68 @@ bool SvgSoftwareRenderer::loadFromFile(const std::string& filepath) {
 void SvgSoftwareRenderer::processNode(std::shared_ptr<SvgElement> node) {
     if (!node) return;
     auto& attrs = node->attributes;
-    auto getF = [&](const std::string& k) { return attrs.count(k) ? std::stof(attrs.at(k)) : 0.0f; };
+    auto getF = [&](const std::string& k, float def = 0.0f) { 
+        return attrs.count(k) ? std::stof(attrs.at(k)) : def; 
+    };
+
+    bool hasFill = true;
+    ColorRGBA fillColor = parseColor(attrs.count("fill") ? attrs.at("fill") : "black", &hasFill);
+    
+    bool hasStroke = false;
+    ColorRGBA strokeColor = parseColor(attrs.count("stroke") ? attrs.at("stroke") : "none", &hasStroke);
+    float sw = getF("stroke-width", 1.0f);
+
+    Shape shape;
+    shape.fillColor = fillColor;
+    shape.strokeColor = strokeColor;
+    shape.strokeWidth = sw;
+    shape.hasFill = hasFill;
+    shape.hasStroke = hasStroke;
+    shape.isClosed = false; // 默认不闭合
 
     if (node->tagName == "rect") {
-        m_shapes.push_back({
-            ShapeType::Rect, getF("x"), getF("y"), getF("width"), getF("height"),
-            0, 0, 0, parseColor(attrs.count("fill") ? attrs.at("fill") : "black"), {}
-        });
+        shape.type = ShapeType::Rect;
+        shape.rectX = getF("x"); shape.rectY = getF("y");
+        shape.rectW = getF("width"); shape.rectH = getF("height");
+        shape.isClosed = true; // 矩形总是闭合的
+        shape.x = shape.rectX - sw; shape.y = shape.rectY - sw;
+        shape.w = shape.rectW + sw * 2; shape.h = shape.rectH + sw * 2;
+        m_shapes.push_back(shape);
     } 
     else if (node->tagName == "circle") {
-        float cx = getF("cx"), cy = getF("cy"), r = getF("r");
-        m_shapes.push_back({
-            ShapeType::Circle, cx - r, cy - r, r * 2, r * 2,
-            cx, cy, r, parseColor(attrs.count("fill") ? attrs.at("fill") : "black"), {}
-        });
+        shape.type = ShapeType::Circle;
+        shape.cx = getF("cx"); shape.cy = getF("cy"); shape.r = getF("r");
+        shape.isClosed = true;
+        shape.x = shape.cx - shape.r - sw; shape.y = shape.cy - shape.r - sw;
+        shape.w = shape.h = (shape.r + sw) * 2;
+        m_shapes.push_back(shape);
     }
     else if (node->tagName == "path") {
+        shape.type = ShapeType::Path;
         std::string d = attrs.count("d") ? attrs.at("d") : "";
-        std::vector<Point> points;
+        // 简单处理：将逗号替换为空格方便解析
+        std::replace(d.begin(), d.end(), ',', ' ');
         std::stringstream ss(d);
-        char cmd;
-        float x, y;
-
-        // 极简路径解析：支持 M (MoveTo), L (LineTo)
+        char cmd; float x, y;
+        
         while (ss >> cmd) {
-            if (cmd == 'M' || cmd == 'L' || cmd == 'm' || cmd == 'l') {
-                ss >> x >> y;
-                points.push_back({x, y});
+            char lowerCmd = (char)tolower(cmd);
+            if (lowerCmd == 'm' || lowerCmd == 'l') {
+                if (ss >> x >> y) shape.pathPoints.push_back({x, y});
+            } else if (lowerCmd == 'z') {
+                shape.isClosed = true;
             }
         }
 
-        if (!points.empty()) {
-            // 计算 Path 的边界框以便优化渲染范围
-            float minX = points[0].x, maxX = points[0].x, minY = points[0].y, maxY = points[0].y;
-            for (const auto& p : points) {
+        if (!shape.pathPoints.empty()) {
+            float minX = shape.pathPoints[0].x, maxX = minX, minY = shape.pathPoints[0].y, maxY = minY;
+            for (const auto& p : shape.pathPoints) {
                 minX = std::min(minX, p.x); maxX = std::max(maxX, p.x);
                 minY = std::min(minY, p.y); maxY = std::max(maxY, p.y);
             }
-            m_shapes.push_back({
-                ShapeType::Path, minX, minY, maxX - minX, maxY - minY,
-                0, 0, 0, parseColor(attrs.count("fill") ? attrs.at("fill") : "black"), points
-            });
+            shape.x = minX - sw; shape.y = minY - sw;
+            shape.w = (maxX - minX) + sw * 2; shape.h = (maxY - minY) + sw * 2;
+            m_shapes.push_back(shape);
         }
     }
 
@@ -79,13 +100,10 @@ void SvgSoftwareRenderer::processNode(std::shared_ptr<SvgElement> node) {
 
 void SvgSoftwareRenderer::render(int width, int height) {
     if (m_width != width || m_height != height) {
-        m_width = width;
-        m_height = height;
+        m_width = width; m_height = height;
         m_frameBuffer.assign(width * height * 4, 255);
     }
-
     clear({255, 255, 255, 255});
-
     for (const auto& shape : m_shapes) {
         switch (shape.type) {
             case ShapeType::Rect:   drawRect(shape);   break;
@@ -107,75 +125,107 @@ void SvgSoftwareRenderer::clear(ColorRGBA color) {
 void SvgSoftwareRenderer::setPixel(int x, int y, ColorRGBA color) {
     if (x < 0 || x >= m_width || y < 0 || y >= m_height) return;
     int idx = (y * m_width + x) * 4;
-    
-    // 修改存储顺序为 BGRA 以匹配 Windows DIB
-    m_frameBuffer[idx + 0] = color.b; // Blue
-    m_frameBuffer[idx + 1] = color.g; // Green
-    m_frameBuffer[idx + 2] = color.r; // Red
-    m_frameBuffer[idx + 3] = color.a; // Alpha
+    m_frameBuffer[idx + 0] = color.b;
+    m_frameBuffer[idx + 1] = color.g;
+    m_frameBuffer[idx + 2] = color.r;
+    m_frameBuffer[idx + 3] = color.a;
+}
+
+float SvgSoftwareRenderer::pointToLineDist(Point p, Point a, Point b) {
+    float l2 = pow(a.x - b.x, 2) + pow(a.y - b.y, 2);
+    if (l2 == 0.0) return sqrt(pow(p.x - a.x, 2) + pow(p.y - a.y, 2));
+    float t = std::max(0.0f, std::min(1.0f, ((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / l2));
+    return sqrt(pow(p.x - (a.x + t * (b.x - a.x)), 2) + pow(p.y - (a.y + t * (b.y - a.y)), 2));
 }
 
 void SvgSoftwareRenderer::drawRect(const Shape& rect) {
+    float hw = rect.strokeWidth / 2.0f;
     for (int y = (int)rect.y; y < (int)(rect.y + rect.h); ++y) {
         for (int x = (int)rect.x; x < (int)(rect.x + rect.w); ++x) {
-            setPixel(x, y, rect.color);
+            if (rect.hasFill && x >= rect.rectX && x < rect.rectX + rect.rectW && y >= rect.rectY && y < rect.rectY + rect.rectH) {
+                setPixel(x, y, rect.fillColor);
+            }
+            if (rect.hasStroke) {
+                Point p = {(float)x, (float)y};
+                Point p1 = {rect.rectX, rect.rectY}, p2 = {rect.rectX + rect.rectW, rect.rectY};
+                Point p3 = {rect.rectX + rect.rectW, rect.rectY + rect.rectH}, p4 = {rect.rectX, rect.rectY + rect.rectH};
+                if (pointToLineDist(p, p1, p2) <= hw || pointToLineDist(p, p2, p3) <= hw || 
+                    pointToLineDist(p, p3, p4) <= hw || pointToLineDist(p, p4, p1) <= hw) {
+                    setPixel(x, y, rect.strokeColor);
+                }
+            }
         }
     }
 }
 
 void SvgSoftwareRenderer::drawCircle(const Shape& circle) {
-    float r_sq = circle.r * circle.r;
+    float hw = circle.strokeWidth / 2.0f;
     for (int y = (int)circle.y; y < (int)(circle.y + circle.h); ++y) {
         for (int x = (int)circle.x; x < (int)(circle.x + circle.w); ++x) {
-            float dx = (float)x - circle.cx;
-            float dy = (float)y - circle.cy;
-            if (dx * dx + dy * dy <= r_sq) setPixel(x, y, circle.color);
+            float dist = sqrt(pow(x - circle.cx, 2) + pow(y - circle.cy, 2));
+            if (circle.hasFill && dist <= circle.r) setPixel(x, y, circle.fillColor);
+            if (circle.hasStroke && std::abs(dist - circle.r) <= hw) setPixel(x, y, circle.strokeColor);
         }
     }
 }
 
-// 扫描线填充算法 (Scanline Fill)
 void SvgSoftwareRenderer::drawPath(const Shape& path) {
-    if (path.pathPoints.size() < 3) return;
+    if (path.pathPoints.size() < 2) return;
 
-    // 仅在边界框范围内进行扫描
-    int y_start = (int)std::max(0.0f, path.y);
-    int y_end = (int)std::min((float)m_height, path.y + path.h);
-
-    for (int y = y_start; y < y_end; ++y) {
-        std::vector<float> intersectX;
-        size_t count = path.pathPoints.size();
-        
-        for (size_t i = 0; i < count; ++i) {
-            const auto& p1 = path.pathPoints[i];
-            const auto& p2 = path.pathPoints[(i + 1) % count]; // 闭合边
-
-            // 检查扫描线是否穿过这条边
-            if ((p1.y <= (float)y && p2.y > (float)y) || (p2.y <= (float)y && p1.y > (float)y)) {
-                float x = p1.x + (float)(y - p1.y) * (p2.x - p1.x) / (p2.y - p1.y);
-                intersectX.push_back(x);
+    // 1. 填充 (仅针对 3 个点以上的闭合或潜在闭合图形)
+    if (path.hasFill && path.pathPoints.size() >= 3) {
+        int y_start = (int)std::max(0.0f, path.y);
+        int y_end = (int)std::min((float)m_height, path.y + path.h);
+        for (int y = y_start; y < y_end; ++y) {
+            std::vector<float> intersectX;
+            size_t n = path.pathPoints.size();
+            for (size_t i = 0; i < n; ++i) {
+                const auto& p1 = path.pathPoints[i];
+                const auto& p2 = path.pathPoints[(i + 1) % n];
+                if ((p1.y <= (float)y && p2.y > (float)y) || (p2.y <= (float)y && p1.y > (float)y)) {
+                    intersectX.push_back(p1.x + (float)(y - p1.y) * (p2.x - p1.x) / (p2.y - p1.y));
+                }
+            }
+            std::sort(intersectX.begin(), intersectX.end());
+            for (size_t i = 0; i < intersectX.size(); i += 2) {
+                if (i + 1 >= intersectX.size()) break;
+                for (int x = (int)std::ceil(intersectX[i]); x <= (int)std::floor(intersectX[i+1]); ++x) {
+                    setPixel(x, y, path.fillColor);
+                }
             }
         }
+    }
 
-        std::sort(intersectX.begin(), intersectX.end());
+    // 2. 描边 (核心修复：区分闭合与非闭合)
+    if (path.hasStroke) {
+        float hw = path.strokeWidth / 2.0f;
+        size_t n = path.pathPoints.size();
+        size_t numEdges = path.isClosed ? n : (n - 1); // 如果不闭合，边数比点数少1
 
-        // 根据 Even-Odd 规则配对填充
-        for (size_t i = 0; i < intersectX.size(); i += 2) {
-            if (i + 1 >= intersectX.size()) break;
-            int x_left = (int)std::ceil(intersectX[i]);
-            int x_right = (int)std::floor(intersectX[i+1]);
-            for (int x = x_left; x <= x_right; ++x) {
-                setPixel(x, y, path.color);
+        for (int y = (int)path.y; y < (int)(path.y + path.h); ++y) {
+            for (int x = (int)path.x; x < (int)(path.x + path.w); ++x) {
+                for (size_t i = 0; i < numEdges; ++i) {
+                    Point p1 = path.pathPoints[i];
+                    Point p2 = path.pathPoints[(i + 1) % n];
+                    if (pointToLineDist({(float)x, (float)y}, p1, p2) <= hw) {
+                        setPixel(x, y, path.strokeColor);
+                        break;
+                    }
+                }
             }
         }
     }
 }
 
-ColorRGBA SvgSoftwareRenderer::parseColor(std::string s) {
+ColorRGBA SvgSoftwareRenderer::parseColor(std::string s, bool* outHasColor) {
+    if (outHasColor) *outHasColor = true;
     std::transform(s.begin(), s.end(), s.begin(), ::tolower);
+    if (s == "none" || s == "") { if (outHasColor) *outHasColor = false; return {0,0,0,0}; }
     if (s == "red") return {255, 0, 0, 255};
     if (s == "blue") return {0, 0, 255, 255};
     if (s == "green") return {0, 128, 0, 255};
+    if (s == "yellow") return {255, 255, 0, 255};
+    if (s == "black") return {0, 0, 0, 255};
     if (s[0] == '#' && s.length() == 7) {
         uint32_t c = std::stoul(s.substr(1), nullptr, 16);
         return {(uint8_t)((c >> 16) & 0xFF), (uint8_t)((c >> 8) & 0xFF), (uint8_t)(c & 0xFF), 255};
