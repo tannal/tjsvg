@@ -1,0 +1,7 @@
+<svg width="400" height="400" xmlns="http://www.w3.org/2000/svg">
+  <path d="M 50 300 Q 150 50 350 300" 
+        fill="none" stroke="#FF00FF" stroke-width="5" />
+        
+  <path d="M 50 100 C 100 0, 300 0, 350 100 Z" 
+        fill="blue" stroke="black" stroke-width="3" />
+</svg>

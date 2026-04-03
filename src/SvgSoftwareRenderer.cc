@@ -27,6 +27,30 @@ bool SvgSoftwareRenderer::loadFromFile(const std::string& filepath) {
     return true;
 }
 
+void SvgSoftwareRenderer::sampleQuadraticBezier(Point p0, Point p1, Point p2, std::vector<Point>& outPoints, int segments) {
+    for (int i = 1; i <= segments; ++i) {
+        float t = (float)i / (float)segments;
+        float invT = 1.0f - t;
+        float x = invT * invT * p0.x + 2 * invT * t * p1.x + t * t * p2.x;
+        float y = invT * invT * p0.y + 2 * invT * t * p1.y + t * t * p2.y;
+        outPoints.push_back({x, y});
+    }
+}
+
+void SvgSoftwareRenderer::sampleCubicBezier(Point p0, Point p1, Point p2, Point p3, std::vector<Point>& outPoints, int segments) {
+    for (int i = 1; i <= segments; ++i) {
+        float t = (float)i / (float)segments;
+        float invT = 1.0f - t;
+        float b0 = invT * invT * invT;
+        float b1 = 3 * invT * invT * t;
+        float b2 = 3 * invT * t * t;
+        float b3 = t * t * t;
+        float x = b0 * p0.x + b1 * p1.x + b2 * p2.x + b3 * p3.x;
+        float y = b0 * p0.y + b1 * p1.y + b2 * p2.y + b3 * p3.y;
+        outPoints.push_back({x, y});
+    }
+}
+
 void SvgSoftwareRenderer::processNode(std::shared_ptr<SvgElement> node) {
     if (!node) return;
     auto& attrs = node->attributes;
@@ -47,13 +71,13 @@ void SvgSoftwareRenderer::processNode(std::shared_ptr<SvgElement> node) {
     shape.strokeWidth = sw;
     shape.hasFill = hasFill;
     shape.hasStroke = hasStroke;
-    shape.isClosed = false; // 默认不闭合
+    shape.isClosed = false;
 
     if (node->tagName == "rect") {
         shape.type = ShapeType::Rect;
         shape.rectX = getF("x"); shape.rectY = getF("y");
         shape.rectW = getF("width"); shape.rectH = getF("height");
-        shape.isClosed = true; // 矩形总是闭合的
+        shape.isClosed = true;
         shape.x = shape.rectX - sw; shape.y = shape.rectY - sw;
         shape.w = shape.rectW + sw * 2; shape.h = shape.rectH + sw * 2;
         m_shapes.push_back(shape);
@@ -69,15 +93,29 @@ void SvgSoftwareRenderer::processNode(std::shared_ptr<SvgElement> node) {
     else if (node->tagName == "path") {
         shape.type = ShapeType::Path;
         std::string d = attrs.count("d") ? attrs.at("d") : "";
-        // 简单处理：将逗号替换为空格方便解析
         std::replace(d.begin(), d.end(), ',', ' ');
         std::stringstream ss(d);
-        char cmd; float x, y;
+        char cmd;
+        Point cur = {0, 0};
         
         while (ss >> cmd) {
             char lowerCmd = (char)tolower(cmd);
-            if (lowerCmd == 'm' || lowerCmd == 'l') {
-                if (ss >> x >> y) shape.pathPoints.push_back({x, y});
+            if (lowerCmd == 'm') {
+                ss >> cur.x >> cur.y;
+                shape.pathPoints.push_back(cur);
+            } else if (lowerCmd == 'l') {
+                ss >> cur.x >> cur.y;
+                shape.pathPoints.push_back(cur);
+            } else if (lowerCmd == 'q') {
+                Point p1, p2;
+                ss >> p1.x >> p1.y >> p2.x >> p2.y;
+                sampleQuadraticBezier(cur, p1, p2, shape.pathPoints);
+                cur = p2;
+            } else if (lowerCmd == 'c') {
+                Point p1, p2, p3;
+                ss >> p1.x >> p1.y >> p2.x >> p2.y >> p3.x >> p3.y;
+                sampleCubicBezier(cur, p1, p2, p3, shape.pathPoints);
+                cur = p3;
             } else if (lowerCmd == 'z') {
                 shape.isClosed = true;
             }
@@ -172,7 +210,6 @@ void SvgSoftwareRenderer::drawCircle(const Shape& circle) {
 void SvgSoftwareRenderer::drawPath(const Shape& path) {
     if (path.pathPoints.size() < 2) return;
 
-    // 1. 填充 (仅针对 3 个点以上的闭合或潜在闭合图形)
     if (path.hasFill && path.pathPoints.size() >= 3) {
         int y_start = (int)std::max(0.0f, path.y);
         int y_end = (int)std::min((float)m_height, path.y + path.h);
@@ -196,11 +233,10 @@ void SvgSoftwareRenderer::drawPath(const Shape& path) {
         }
     }
 
-    // 2. 描边 (核心修复：区分闭合与非闭合)
     if (path.hasStroke) {
         float hw = path.strokeWidth / 2.0f;
         size_t n = path.pathPoints.size();
-        size_t numEdges = path.isClosed ? n : (n - 1); // 如果不闭合，边数比点数少1
+        size_t numEdges = path.isClosed ? n : (n - 1);
 
         for (int y = (int)path.y; y < (int)(path.y + path.h); ++y) {
             for (int x = (int)path.x; x < (int)(path.x + path.w); ++x) {

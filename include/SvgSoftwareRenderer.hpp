@@ -39,14 +39,18 @@ namespace tjsvg {
             ShapeType type;
             
             // 几何属性
-            float x, y, w, h;       // 包含描边的完整遍历包围盒
+            float x, y, w, h;       // 包含描边的完整遍历包围盒 (AABB)
             float rectX, rectY, rectW, rectH; // 原始矩形参数
             float cx, cy, r;        // 圆形专用参数
-            std::vector<Point> pathPoints; // 路径顶点
+            
+            /**
+             * 路径顶点集合
+             * 对于贝塞尔曲线，这里存储离散化后的线性段端点
+             */
+            std::vector<Point> pathPoints; 
             
             // 路径状态
-            // 重要：用于区分路径是否由 'Z' 或 'z' 指令闭合
-            // 如果为 false，描边将不会连接最后一个点和第一个点
+            // 用于区分路径是否由 'Z' 或 'z' 指令闭合
             bool isClosed = false; 
 
             // 样式属性
@@ -83,12 +87,26 @@ namespace tjsvg {
         // 设置像素点 (内部自动处理 BGRA 转换)
         void setPixel(int x, int y, ColorRGBA color);
 
-        // --- 几何辅助函数 ---
+        // --- 几何与曲线辅助函数 ---
         
         /**
          * 计算点 P 到线段 AB 的最短距离
          * 用于计算路径和矩形的描边区域
          */
         float pointToLineDist(Point p, Point a, Point b);
+
+        /**
+         * 二阶贝塞尔曲线采样 (Quadratic Bezier)
+         * 将曲线分解为若干直线段存入 outPoints
+         */
+        void sampleQuadraticBezier(Point p0, Point p1, Point p2, 
+                                   std::vector<Point>& outPoints, int segments = 20);
+
+        /**
+         * 三阶贝塞尔曲线采样 (Cubic Bezier)
+         * 将曲线分解为若干直线段存入 outPoints
+         */
+        void sampleCubicBezier(Point p0, Point p1, Point p2, Point p3, 
+                               std::vector<Point>& outPoints, int segments = 25);
     };
 }
