@@ -17,6 +17,7 @@ set(SOURCES
     src/SvgLexer.cc
     src/SvgParser.cc
     src/SvgRenderer.cc
+    src/SvgSoftwareRenderer.cc
 )
 
 add_executable(tjsvg ${SOURCES})

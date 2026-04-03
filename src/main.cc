@@ -1,33 +1,64 @@
 #include "SvgRenderer.hpp"
+#include "SvgSoftwareRenderer.hpp"
 #include <windows.h>
 
+using namespace tjsvg;
+
 // 全局渲染器指针
-SvgRenderer *g_renderer = nullptr;
+SvgRenderer* g_renderer = nullptr;
+SvgSoftwareRenderer* g_soft_render = nullptr;
+
+// 切换开关：true 使用软件渲染，false 使用 D3D11 渲染
+bool g_use_software_rendering = true;
 
 // 窗口过程回调
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
     switch (uMsg) {
     case WM_PAINT: {
-        // D3D11 模式下虽然不通过 HDC 绘图，但仍需调用 BeginPaint/EndPaint
-        // 以通知 Windows 该窗口区域已完成重绘，否则会陷入死循环。
         PAINTSTRUCT ps;
-        BeginPaint(hwnd, &ps);
+        HDC hdc = BeginPaint(hwnd, &ps);
 
-        if (g_renderer) {
-            RECT rect;
-            GetClientRect(hwnd, &rect);
-            int width = rect.right - rect.left;
-            int height = rect.bottom - rect.top;
+        RECT rect;
+        GetClientRect(hwnd, &rect);
+        int w = rect.right - rect.left;
+        int h = rect.bottom - rect.top;
 
-            // 调用 GPU 渲染接口，注意：现在只需传入宽高
-            g_renderer->render(width, height);
+        if (g_use_software_rendering && g_soft_render) {
+            // --- 软件渲染分支 ---
+            g_soft_render->render(w, h);
+            const uint8_t* pixels = g_soft_render->getFrameBuffer();
+
+            BITMAPINFO bmi = {};
+            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bmi.bmiHeader.biWidth = w;
+            bmi.bmiHeader.biHeight = -h; // 负数表示 Top-Down
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+
+            // 将内存中的像素阵列拷贝到屏幕设备上下文
+            StretchDIBits(hdc, 0, 0, w, h, 0, 0, w, h, pixels, &bmi, DIB_RGB_COLORS, SRCCOPY);
+        }
+        else if (g_renderer) {
+            // --- GPU 渲染分支 ---
+            g_renderer->render(w, h);
         }
 
         EndPaint(hwnd, &ps);
         return 0;
     }
     case WM_SIZE: {
-        // 窗口大小改变时，可以在这里处理 SwapChain 的 Resize
+        // 可以在这里触发重绘
+        InvalidateRect(hwnd, NULL, FALSE);
+        return 0;
+    }
+    case WM_KEYDOWN: {
+        // 按下空白键切换渲染模式，方便对比
+        if (wParam == VK_SPACE) {
+            g_use_software_rendering = !g_use_software_rendering;
+            SetWindowTextW(hwnd, g_use_software_rendering ? L"TJSVG - Software Renderer" : L"TJSVG - GPU Renderer (D3D11)");
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
         return 0;
     }
     case WM_DESTROY:
@@ -38,9 +69,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
 }
 
 int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance,
-                      _In_ LPWSTR lpCmdLine, _In_ int nCmdShow) {
+                     _In_ LPWSTR lpCmdLine, _In_ int nCmdShow) {
 
-    // 1. 注册窗口类 (使用 Unicode 版本)
+    // 1. 注册窗口类
     const wchar_t CLASS_NAME[] = L"SvgWindow";
     WNDCLASSW wc = {};
     wc.lpfnWndProc = WindowProc;
@@ -50,22 +81,27 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
     RegisterClassW(&wc);
 
     // 2. 创建窗口
-    // 注意：必须先拿到 HWND 才能初始化 Direct3D
-    HWND hwnd = CreateWindowExW(0, CLASS_NAME, L"TJSVG - GPU Accelerated Renderer (D3D11)",
-                                WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 800, 600, NULL,
-                                NULL, hInstance, NULL);
+    HWND hwnd = CreateWindowExW(
+        0, CLASS_NAME, 
+        L"TJSVG - Software Renderer (Press Space to Switch)",
+        WS_OVERLAPPEDWINDOW, 
+        CW_USEDEFAULT, CW_USEDEFAULT, 800, 600, 
+        NULL, NULL, hInstance, NULL
+    );
 
-    if (hwnd == NULL)
-        return 0;
+    if (hwnd == NULL) return 0;
 
-    // 3. 初始化 GPU 渲染器
-    // 传入窗口句柄用于 D3D11 交换链绑定
+    // 3. 初始化渲染器
     g_renderer = new SvgRenderer(hwnd);
+    g_soft_render = new SvgSoftwareRenderer();
 
-    // 4. 加载并解析 SVG
-    if (!g_renderer->loadFromFile("./assets/test.svg")) {
-        // 如果文件加载失败，至少能看到一个白色的 D3D 窗口
-        OutputDebugStringA("Warning: Failed to load ./assets/test.svg\n");
+    // 4. 加载并解析 SVG (两个渲染器都加载)
+    const std::string svgPath = "./assets/test.svg";
+    bool load1 = g_renderer->loadFromFile(svgPath);
+    bool load2 = g_soft_render->loadFromFile(svgPath);
+
+    if (!load1 || !load2) {
+        OutputDebugStringA("Warning: Failed to load SVG file.\n");
     }
 
     ShowWindow(hwnd, nCmdShow);
@@ -83,11 +119,14 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
         delete g_renderer;
         g_renderer = nullptr;
     }
+    if (g_soft_render) {
+        delete g_soft_render;
+        g_soft_render = nullptr;
+    }
 
     return (int)msg.wParam;
 }
 
-// 如果你习惯用 int main() 也可以，但在 Windows 下推荐用 WinMain 避免弹出控制台
 int main() {
     return wWinMain(GetModuleHandle(NULL), NULL, GetCommandLineW(), SW_SHOWNORMAL);
 }

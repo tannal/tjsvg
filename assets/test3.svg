@@ -1,0 +1,44 @@
+<svg width="800" height="600" viewBox="0 0 800 600" xmlns="http://www.w3.org/2000/svg">
+  <rect x="0" y="0" width="800" height="600" fill="#1A1A2E" />
+  
+  <circle cx="100" cy="100" r="2" fill="white" />
+  <circle cx="150" cy="450" r="3" fill="#E94560" />
+  <circle cx="700" cy="120" r="2" fill="white" />
+  <circle cx="650" cy="500" r="4" fill="#0F3460" />
+  <circle cx="400" cy="50" r="2" fill="white" />
+  <circle cx="300" cy="550" r="3" fill="#E94560" />
+  
+  <rect x="250" y="150" width="300" height="300" fill="#16213E" />
+  <circle cx="400" cy="300" r="140" fill="#0F3460" />
+  <rect x="300" y="200" width="200" height="200" fill="#533483" />
+  <circle cx="400" cy="300" r="80" fill="#E94560" />
+  <rect x="360" y="260" width="80" height="80" fill="#FFFFFF" />
+  <circle cx="400" cy="300" r="20" fill="#1A1A2E" />
+
+  <rect x="50" y="295" width="200" height="2" fill="#E94560" />
+  <rect x="550" y="295" width="200" height="2" fill="#E94560" />
+  <rect x="395" y="50" width="2" height="100" fill="#E94560" />
+  <rect x="395" y="450" width="2" height="100" fill="#E94560" />
+
+  <rect x="600" y="100" width="40" height="40" fill="#222831" />
+  <rect x="610" y="110" width="40" height="40" fill="#393E46" />
+  <rect x="620" y="120" width="40" height="40" fill="#00ADB5" />
+  <rect x="630" y="130" width="40" height="40" fill="#EEEEEE" />
+
+  <rect x="20" y="20" width="60" height="60" fill="blue" />
+  <circle cx="50" cy="50" r="30" fill="red" />
+  
+  <circle cx="750" cy="50" r="30" fill="red" />
+  <rect x="720" y="20" width="60" height="60" fill="blue" />
+
+  <rect x="20" y="520" width="15" height="15" fill="#FF0000" />
+  <rect x="40" y="520" width="15" height="15" fill="#00FF00" />
+  <rect x="60" y="520" width="15" height="15" fill="#0000FF" />
+  <rect x="20" y="540" width="15" height="15" fill="#FFFF00" />
+  <rect x="40" y="540" width="15" height="15" fill="#00FFFF" />
+  <rect x="60" y="540" width="15" height="15" fill="#FF00FF" />
+
+  <circle cx="700" cy="500" r="50" fill="#E94560" />
+  <circle cx="700" cy="500" r="45" fill="#1A1A2E" />
+  <circle cx="700" cy="500" r="10" fill="#E94560" />
+</svg>
